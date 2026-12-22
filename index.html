@@ -702,7 +702,7 @@ Schicke mir folgenden Code über WhatsApp und du bekommst als erste/r das Gesche
 <script>
 const CONFIG = {
   puzzleCode: "sc",
-  adminCode: "ways",
+  adminCode: "Admin",
   lateText:
     "Leider war schon jemand schneller als du. Aber keine Sorge, jeder bekommt einmal das Geschenk. Ein Buch an dem ich fast drei Jahre lang gearbeitet habe. Auch wenn du zu spät bist bekommst du schon einmal einen groben Überblick über die Story.",
   introText:
@@ -711,28 +711,45 @@ const CONFIG = {
     "Nur der/ die schnellste kann es scha<span style='color:#3C8DC3; font-weight:bold;'>F</span>fen! Achtet auf jedes Detail, denn es könnte entscheident sein."
 };
 
-const WINNER_KEY = "geheimnisDerErde_winner_v3";
-const SETTINGS_KEY = "geheimnisDerErde_initialsWords_v1";
+// Nach dem Bereitstellen des Google Apps Scripts hier die Web-App-URL eintragen.
+const GOOGLE_SHEETS_API_URL = "https://script.google.com/macros/s/AKfycbwtbbtRwAt7vmH58fL8dI1OvgSEnLD4iuGgeb7-FOnsJqe8ycH-CwqLDkpRMTmj8BLK/exec";
 
 document.getElementById("introText").innerHTML = CONFIG.introText;
 document.getElementById("lateMessage").textContent = CONFIG.lateText;
 
-function getSettings() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "null") || {};
-    return {
-      words: saved.words && typeof saved.words === "object" ? saved.words : {}
+function googleSheetsRequest(params) {
+  return new Promise((resolve, reject) => {
+    if (!GOOGLE_SHEETS_API_URL || GOOGLE_SHEETS_API_URL.includes("HIER_DIE_")) {
+      reject(new Error("Bitte zuerst die Google-Apps-Script-URL in der HTML-Datei eintragen."));
+      return;
+    }
+    const callbackName = "gsCallback_" + Math.random().toString(36).slice(2);
+    const script = document.createElement("script");
+    const timeout = setTimeout(() => {
+      cleanup();
+      reject(new Error("Zeitüberschreitung. Bitte prüfe die Verbindung zu Google Sheets."));
+    }, 15000);
+    function cleanup() {
+      clearTimeout(timeout);
+      delete window[callbackName];
+      script.remove();
+    }
+    window[callbackName] = result => {
+      cleanup();
+      if (result && result.ok) resolve(result);
+      else reject(new Error((result && result.error) || "Die Anfrage ist fehlgeschlagen."));
     };
-  } catch (e) {
-    return { words: {} };
-  }
+    const query = new URLSearchParams({ ...params, callback: callbackName, _: Date.now() });
+    script.src = GOOGLE_SHEETS_API_URL + "?" + query.toString();
+    script.onerror = () => {
+      cleanup();
+      reject(new Error("Google Sheets konnte nicht erreicht werden."));
+    };
+    document.head.appendChild(script);
+  });
 }
 
-function persistSettings(settings) {
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
-}
-
-function addOrUpdateWord() {
+async function addOrUpdateWord() {
   const initialsInput = document.getElementById("newInitials");
   const wordInput = document.getElementById("newPersonalWord");
   const initials = initialsInput.value.trim().toLocaleUpperCase("de-DE");
@@ -750,49 +767,64 @@ function addOrUpdateWord() {
     return;
   }
 
-  const settings = getSettings();
-  settings.words[initials] = word;
-  persistSettings(settings);
-  initialsInput.value = "";
-  wordInput.value = "";
-  renderAdmin();
-  message.style.color = "#b8f0c2";
-  message.textContent = "Kürzel und Geheimwort wurden gespeichert.";
+  message.textContent = "Wird gespeichert …";
+  try {
+    await googleSheetsRequest({ action: "saveWord", adminCode: CONFIG.adminCode, initials, word });
+    initialsInput.value = "";
+    wordInput.value = "";
+    await renderAdmin();
+    message.style.color = "#b8f0c2";
+    message.textContent = "Kürzel und Geheimwort wurden gespeichert.";
+  } catch (e) {
+    message.textContent = e.message;
+  }
 }
 
-function deleteWord(initials) {
+async function deleteWord(initials) {
   if (!confirm("Zuordnung für " + initials + " wirklich löschen?")) return;
-  const settings = getSettings();
-  delete settings.words[initials];
-  persistSettings(settings);
-  renderAdmin();
+  try {
+    await googleSheetsRequest({ action: "deleteWord", adminCode: CONFIG.adminCode, initials });
+    await renderAdmin();
+  } catch (e) {
+    document.getElementById("settingsMessage").textContent = e.message;
+  }
 }
 
-function editWord(initials) {
-  const settings = getSettings();
-  document.getElementById("newInitials").value = initials;
-  document.getElementById("newPersonalWord").value = settings.words[initials] || "";
-  document.getElementById("newInitials").focus();
+async function editWord(initials) {
+  try {
+    const result = await googleSheetsRequest({ action: "listWords", adminCode: CONFIG.adminCode });
+    const word = (result.words || {})[initials] || "";
+    document.getElementById("newInitials").value = initials;
+    document.getElementById("newPersonalWord").value = word;
+    document.getElementById("newInitials").focus();
+  } catch (e) {
+    document.getElementById("settingsMessage").textContent = e.message;
+  }
 }
 
-function loadSettingsIntoAdmin() {
+async function loadSettingsIntoAdmin() {
   document.getElementById("settingsMessage").textContent = "";
   document.getElementById("settingsMessage").style.color = "";
-  renderAdmin();
+  await renderAdmin();
 }
 
-function renderAdmin() {
-  const settings = getSettings();
+async function renderAdmin() {
   const rows = document.getElementById("codeRows");
-  const entries = Object.entries(settings.words).sort((a, b) => a[0].localeCompare(b[0], "de"));
-  rows.innerHTML = entries.length
-    ? entries.map(([initials, word]) =>
-        "<tr><td>" + escapeHtml(initials) + "</td><td>" + escapeHtml(word) +
-        "</td><td><button class='secondary' onclick='editWord(" + JSON.stringify(initials) +
-        ")'>Ändern</button> <button class='secondary' onclick='deleteWord(" + JSON.stringify(initials) +
-        ")'>Löschen</button></td></tr>"
-      ).join("")
-    : '<tr><td colspan="3">Noch keine Kürzel angelegt.</td></tr>';
+  rows.innerHTML = '<tr><td colspan="3">Lade Zuordnungen …</td></tr>';
+  try {
+    const result = await googleSheetsRequest({ action: "listWords", adminCode: CONFIG.adminCode });
+    const entries = Object.entries(result.words || {}).sort((a, b) => a[0].localeCompare(b[0], "de"));
+    rows.innerHTML = entries.length
+      ? entries.map(([initials, word]) =>
+          "<tr><td>" + escapeHtml(initials) + "</td><td>" + escapeHtml(word) +
+          "</td><td><button class='secondary' onclick='editWord(" + JSON.stringify(initials) +
+          ")'>Ändern</button> <button class='secondary' onclick='deleteWord(" + JSON.stringify(initials) +
+          ")'>Löschen</button></td></tr>"
+        ).join("")
+      : '<tr><td colspan="3">Noch keine Kürzel angelegt.</td></tr>';
+  } catch (e) {
+    rows.innerHTML = '<tr><td colspan="3">' + escapeHtml(e.message) + '</td></tr>';
+  }
 }
 
 function show(id) {
@@ -800,7 +832,7 @@ function show(id) {
   document.getElementById(id).classList.add("active");
 }
 
-function submitCode() {
+async function submitCode() {
   const initials = document.getElementById("initials").value.trim().toLocaleUpperCase("de-DE");
   const code = document.getElementById("code").value.trim();
   const error = document.getElementById("error");
@@ -810,27 +842,26 @@ function submitCode() {
     error.textContent = "Bitte gib genau zwei Buchstaben als Kürzel ein.";
     return;
   }
-
-  const settings = getSettings();
-  if (!Object.prototype.hasOwnProperty.call(settings.words, initials)) {
-    error.textContent = "Dieses Kürzel ist nicht freigeschaltet. Bitte prüfe deine Eingabe.";
+  if (!code) {
+    error.textContent = "Bitte gib den Rätsel-Code ein.";
     return;
   }
 
-  if (code !== CONFIG.puzzleCode) {
-    error.textContent = "Der Rätsel-Code ist leider nicht richtig. Versuche es noch einmal.";
-    return;
+  error.textContent = "Deine Eingabe wird geprüft …";
+  try {
+    const result = await googleSheetsRequest({ action: "submit", initials, puzzleCode: code });
+    if (result.status === "late") {
+      show("late");
+      return;
+    }
+    if (result.status === "winner") {
+      document.getElementById("solution").textContent = result.word;
+      document.getElementById("winnerText").textContent = "";
+      show("success");
+    }
+  } catch (e) {
+    error.textContent = e.message;
   }
-
-  if (localStorage.getItem(WINNER_KEY)) {
-    show("late");
-    return;
-  }
-
-  localStorage.setItem(WINNER_KEY, JSON.stringify({ initials }));
-  document.getElementById("solution").textContent = settings.words[initials];
-  document.getElementById("winnerText").textContent = "";
-  show("success");
 }
 
 function adminLogin() {
@@ -839,8 +870,7 @@ function adminLogin() {
     document.getElementById("adminError").textContent = "Admin-Code nicht korrekt.";
     return;
   }
-  loadSettingsIntoAdmin();
-  show("admin");
+  loadSettingsIntoAdmin().then(() => show("admin"));
 }
 
 function escapeHtml(value) {
@@ -849,10 +879,14 @@ function escapeHtml(value) {
   }[c]));
 }
 
-function resetRound() {
+async function resetRound() {
   if (!confirm("Möchtest du die Runde wirklich zurücksetzen? Danach kann wieder jemand als Erste/r gewinnen.")) return;
-  localStorage.removeItem(WINNER_KEY);
-  alert("Die Runde wurde zurückgesetzt.");
+  try {
+    await googleSheetsRequest({ action: "resetRound", adminCode: CONFIG.adminCode });
+    alert("Die Runde wurde zurückgesetzt.");
+  } catch (e) {
+    alert(e.message);
+  }
 }
 </script>
 
